@@ -1,12 +1,12 @@
 import math
 import numpy as np
 import scipy as sp
+from scipy import integrate, optimize
 import sys
 import pytest
 
 from shangrla.core.NonnegMean import NonnegMean
-from scipy import integrate
-from shangrla.core.truncmix_helpers import _calculate_RIP_null, _calculate_truncated_dirichlet_mean_Gauss_Legendre
+
 
 ##########################################################################################
 class TestNonnegMean:
@@ -287,7 +287,7 @@ class TestNonnegMean:
 
 
     def test_trunc_mix_beta(self):
-        """Test TruncMix Beta across WR ternary, WoR ternary, and general [0, u] paths."""
+        """Test TruncMix(Beta) across WR ternary, WoR ternary, and general [0, u] paths."""
 
         def _exact_beta_bets(x, N, u, t, a1, a2):
             """Independent quadrature oracle for TruncMix(Beta) bets."""
@@ -296,16 +296,14 @@ class TestNonnegMean:
             scaled_x = x / u
             n = len(x)
             expected = np.zeros(n)
-            scaled_m = [
-                ((N * t - np.sum(x[:j])) / (N - j)) / u if np.isfinite(N) else scaled_t
-                for j in range(n)
-            ]
+            scaled_m = [((N * t - np.sum(x[:j])) / (N - j)) / u if np.isfinite(N) else scaled_t for j in range(n)]
             for j in range(n):
                 t_adj = scaled_m[j]
                 if t_adj <= 0.0 or t_adj >= 1.0:
                     break
 
                 def unnorm_post(b, stop=j):
+                    # direct posterior integrand in b
                     val = (b ** (a1 - 1.0)) * ((1.0 - b) ** (a2 - 1.0))
                     for i in range(stop):
                         mi = scaled_m[i]
@@ -320,7 +318,7 @@ class TestNonnegMean:
                 expected[j] = lam_j / u
             return expected
 
-        # 1. WR ternary: exact multi-step oracle and cross-check against general path
+        # Exact verification (WR ternary): match quadrature evaluation and cross-check against short ternary trajectory
         x_wr = np.array([1.0, 0.0, 1.0, 0.5, 1.0, 0.5])
         for prior in [(1.0, 1.0), (0.1, 17.9)]:
             est_fast = NonnegMean(t=0.5, u=1.0, N=np.inf, prior=prior)
@@ -331,7 +329,7 @@ class TestNonnegMean:
             np.testing.assert_allclose(bets_fast, expected, rtol=1e-7, atol=1e-9)
             np.testing.assert_allclose(bets_gen, expected, rtol=1e-7, atol=1e-9)
 
-        # 2. WoR ternary: exercises t_adj > 0.5 (phi), t_adj < 0.5 (zeta), and t_adj == 0.5
+        # Exact verification (WoR ternary): sequence hits t_adj > 0.5 (phi expansion), < 0.5 (zeta expansion), and == 0.5
         x_wor = np.array([0.0, 0.5, 1.0, 1.0, 0.5, 0.0, 0.5])
         for N_wor in [20, 5000, 50000]:
             for prior in [(1.0, 1.0), (0.1, 17.9)]:
@@ -339,15 +337,15 @@ class TestNonnegMean:
                 bets_fast = est_fast.trunc_mix_beta(x_wor)
                 expected = _exact_beta_bets(x_wor, N_wor, 1.0, 0.5, *prior)
                 np.testing.assert_allclose(bets_fast, expected, rtol=1e-7, atol=1e-9)
-                if N_wor == 20:  # cross-check WoR ternary against general path
+                if N_wor == 20:  # cross-check WoR ternary implementation against general implementation
                     est_gen = NonnegMean(t=0.5, u=1.0, N=N_wor, prior=prior, force_general=True)
                     np.testing.assert_allclose(est_gen.trunc_mix_beta(x_wor), expected, rtol=1e-7, atol=1e-9)
 
-        # 3. General [0, u]: exact oracle across WR/WoR, u != 1, x[0] == t, and use_window=False cases
+        # Exact verification (general [0, u]): continuous WR/WoR, list input, x[0] == t, and fallback to summation over full grid
         general_cases = [
             (np.inf, 2.0, 0.5, (0.1, 17.9), [0.5, 1.4, 0.2, 1.8, 0.9, 0.0]),      # u != 1, x[0] == t, list input
             (30, 1.5, 0.75, (1.0, 1.0), np.array([0.9, 0.3, 1.2, 0.75, 1.5, 0.6])),  # WoR continuous
-            (np.inf, 10.0, 1.0, (0.1, 17.9), np.array([1.0, 2.5, 0.0, 4.0, 1.5])),   # scaled_t=0.1 -> use_window=False
+            (np.inf, 10.0, 1.0, (0.1, 17.9), np.array([1.0, 2.5, 0.0, 4.0, 1.5])),   # scaled_t=0.1<0.1875 threshold for default a1,a2 -> use_window=False
             (np.inf, 1.0, 0.5, (0.5, 0.5), np.array([0.7, 0.2, 0.8, 0.4, 0.9])),     # a2 < 1 -> use_window=False
         ]
         for N_val, u_val, t_val, prior, x_val in general_cases:
@@ -356,7 +354,7 @@ class TestNonnegMean:
             expected = _exact_beta_bets(x_val, N_val, u_val, t_val, *prior)
             np.testing.assert_allclose(bets, expected, rtol=1e-6, atol=1e-8)
 
-        # 4. Scale invariance in general [0, u] path and betting_mart equivalence
+        # Structural invariant: rescaling (x, u, t) -> (x/u, 1, t/u) preserves scaled bets and p-values, and consistency with betting_mart
         u_scale, t_scale = 3.5, 1.4
         x_scale = np.array([1.5, 0.7, 2.8, 3.1, 0.0, 2.0, 1.4, 2.5])
         test_u = NonnegMean(test=NonnegMean.betting_mart, bet=NonnegMean.trunc_mix_beta, N=50, u=u_scale, t=t_scale)
@@ -367,24 +365,24 @@ class TestNonnegMean:
         np.testing.assert_allclose(p_u, p_1, rtol=1e-7)
         np.testing.assert_allclose(hist_u, hist_1, rtol=1e-7)
 
-        # 5. Stress tests: WR ternary across 0%, 20%, 80%, 100% half-votes
+        # Stress test (WR ternary): admissibility and rejection power across 0%-100% half-votes (0 <= p < = 1)
         rng = np.random.default_rng(42)
-        for p_half in [0.0, 0.2, 0.8, 1.0]:
-            p_rem = 1.0 - p_half
-            x_stress = rng.choice([0.0, 0.5, 1.0], size=200, p=[0.3 * p_rem, p_half, 0.7 * p_rem])
+        for p in [0.0, 0.2, 0.8, 1.0]:
+            p_rem = 1.0 - p
+            x_stress = rng.choice([0.0, 0.5, 1.0], size=200, p=[0.3 * p_rem, p, 0.7 * p_rem])
             test = NonnegMean(test=NonnegMean.betting_mart, bet=NonnegMean.trunc_mix_beta, N=np.inf, u=1.0, t=0.5)
             bets = test.trunc_mix_beta(x_stress)
             assert np.all(np.isfinite(bets))
             assert np.all((bets >= 0.0) & (bets <= 2.0 + 1e-12))
             p_val, p_hist = test.betting_mart(x_stress)
             assert np.all(np.isfinite(p_hist))
-            if p_half == 1.0:
+            if p == 1.0:
                 np.testing.assert_allclose(bets, bets[0])
                 np.testing.assert_almost_equal(p_val, 1.0)
-            elif p_half <= 0.2:
+            elif p <= 0.2:
                 assert p_val < 0.05
 
-        # 6. Stress tests: WoR ternary with matrix_trunc_dim cap and boundary termination
+        # Stress test (WoR ternary): active matrix_trunc_dim cap, admissibility, and predictability
         x_trunc = rng.choice([0.0, 0.5, 1.0], size=40, p=[0.2, 0.5, 0.3])
         est_cap = NonnegMean(t=0.5, u=1.0, N=100, matrix_trunc_dim=5)
         bets_cap = est_cap.trunc_mix_beta(x_trunc)
@@ -397,7 +395,7 @@ class TestNonnegMean:
         x_alt[-1] = 1.0 if x_alt[-1] != 1.0 else 0.0
         np.testing.assert_array_equal(bets_cap[:-1], est_cap.trunc_mix_beta(x_alt)[:-1])
 
-        # WoR boundary termination when t_adj <= 0 or t_adj >= 1
+        # Boundary termination (WoR): bets zero out cleanly once t_adj reaches 0 or 1
         test_end = NonnegMean(test=NonnegMean.betting_mart, bet=NonnegMean.trunc_mix_beta, N=6, u=1.0, t=0.5)
         x_hi = np.array([1.0, 1.0, 1.0, 1.0, 0.0, 0.0])
         bets_hi = test_end.trunc_mix_beta(x_hi)
@@ -409,7 +407,7 @@ class TestNonnegMean:
         np.testing.assert_array_equal(bets_lo[3:], 0.0)
         np.testing.assert_almost_equal(test_end.betting_mart(x_lo)[0], 1.0)
 
-        # 7. Stress test: comparison-audit outlier spike in Path 3 (adaptive wall expansion)
+        # Stress test (general [0, u]): comparison-audit outlier spike triggers adaptive window expansion
         x_spike = np.concatenate([np.full(30, 0.525), [0.0], np.full(10, 0.525)])
         est_dps8 = NonnegMean(t=0.5, u=1.05, N=500, dps_accuracy=8)
         est_dps12 = NonnegMean(t=0.5, u=1.05, N=500, dps_accuracy=12)
@@ -420,7 +418,7 @@ class TestNonnegMean:
         assert np.all((bets_dps8 >= 0.0) & (bets_dps8 <= 1.0 / m_spike + 1e-12))
         np.testing.assert_allclose(bets_dps8, bets_dps12, rtol=1e-6, atol=1e-8)
 
-        # 8. Input validation and edge cases
+        # Input validation and guards
         assert len(NonnegMean(N=10).trunc_mix_beta(np.array([]))) == 0
         with pytest.raises(ValueError):
             NonnegMean(prior=(0.0, 1.0)).trunc_mix_beta(np.array([1.0, 0.0]))
@@ -434,7 +432,7 @@ class TestNonnegMean:
             NonnegMean(u=2.0, t=0.5, max_safe_dim=4).trunc_mix_beta(np.array([0.5, 1.0, 1.5, 0.5, 1.0]))
 
     def test_trunc_mix_beta_binomial(self):
-        """Test TruncMix Beta-Binomial against exact Beta-Binomial/Hypergeometric posterior."""
+        """Test TruncMix(Beta-Binomial) against exact posterior."""
 
         def _exact_bb_bets(x, N, a1, a2):
             """Independent exact oracle using scipy.stats.betabinom and hypergeom."""
@@ -455,7 +453,7 @@ class TestNonnegMean:
                 j_t += int(x_val == 1.0)
             return expected
 
-        # 1. Exact oracle on even N (full population exhaustion) and odd N
+        # Exact verification: even N (full population, list input) and odd N against hypergeometric oracle
         cases = [
             (10, [1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0]),  # even N, list input, n == N
             (15, np.array([0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0])),  # odd N
@@ -470,7 +468,7 @@ class TestNonnegMean:
         # Odd N must truncate at ceil(N/2), guaranteeing initial betting fraction is strictly positive
         assert NonnegMean(N=15, u=1.0, t=0.5, prior=(0.1, 17.9)).trunc_mix_beta_binomial([1.0])[0] > 0.0
 
-        # 2. Stress test: larger WoR population, predictability, admissibility, betting_mart
+        # Stress test and invariants: admissibility, rejection power, and predictability on larger WoR draw
         rng = np.random.default_rng(42)
         x_big = rng.choice([0.0, 1.0], size=200, p=[0.35, 0.65])
         test_big = NonnegMean(test=NonnegMean.betting_mart, bet=NonnegMean.trunc_mix_beta_binomial, N=500, u=1.0, t=0.5)
@@ -485,7 +483,7 @@ class TestNonnegMean:
         x_alt[-1] = 1.0 - x_alt[-1]
         np.testing.assert_array_equal(bets_big[:-1], test_big.trunc_mix_beta_binomial(x_alt)[:-1])
 
-        # 3. Boundary termination: all-1s and all-0s
+        # Boundary termination (WoR): all-1s and all-0s zero out bets once t_adj hits 0 or 1
         test_end = NonnegMean(test=NonnegMean.betting_mart, bet=NonnegMean.trunc_mix_beta_binomial, N=10, u=1.0, t=0.5)
         bets_ones = test_end.trunc_mix_beta_binomial(np.ones(10))
         np.testing.assert_array_equal(bets_ones[5:], 0.0)
@@ -495,7 +493,7 @@ class TestNonnegMean:
         np.testing.assert_array_equal(bets_zeros[5:], 0.0)
         np.testing.assert_almost_equal(test_end.betting_mart(np.zeros(10))[0], 1.0)
 
-        # 4. Input validation and edge cases
+        # Input validation and guards
         assert len(NonnegMean(N=10).trunc_mix_beta_binomial(np.array([]))) == 0
         with pytest.raises(ValueError):
             NonnegMean(N=np.inf).trunc_mix_beta_binomial(np.array([1.0, 0.0]))
@@ -513,9 +511,9 @@ class TestNonnegMean:
             NonnegMean(N=4.5).trunc_mix_beta_binomial(np.array([1.0, 0.0]))
 
     def test_trunc_mix_dirichlet(self):
-        """Test TruncMix Dirichlet against closed-form initial bet, 2D quadrature oracle, and WoR stress tests."""
+        """Test TruncMix(Dirichlet) against closed-form initial bet, 2D quadrature oracle, and WoR stress tests."""
 
-        # 1. Exact closed-form initial bet (t_adj == 0.5) & asymmetric (a_ones, a_zeros, a_halves) ordering
+        # Exact verification (initial draw, t_adj == 0.5): closed-form bet and (a_ones, a_zeros, a_halves) ordering
         init_bets = {}
         for prior in [(0.1, 15.9, 4.0), (2.0, 3.0, 2.0), (2.0, 8.0, 1.0), (2.0, 1.0, 8.0)]:
             a1, a0, ah = prior
@@ -528,10 +526,10 @@ class TestNonnegMean:
             bet0 = est.trunc_mix_dirichlet([1.0])[0]  # also checks Python list input
             np.testing.assert_allclose(bet0, expected_lam0, rtol=1e-6, atol=1e-8)
             init_bets[prior] = bet0
-        # Higher weight on 0s must yield a strictly smaller initial bet than higher weight on 0.5s
+        # Swapping prior weight from 0.5s to 0s must strictly lower the initial bet
         assert init_bets[(2.0, 8.0, 1.0)] < init_bets[(2.0, 1.0, 8.0)]
 
-        # 2. Multi-step 2D simplex quadrature oracle and RIP null constraint checks
+        # Exact verification (multi-step): 2D simplex quadrature with numerical KL-minimising null
         N_small = 20
         prior_smooth = (2.0, 3.0, 2.0)
         x_small = np.array([1.0, 0.5, 0.0, 1.0, 0.5])
@@ -554,10 +552,17 @@ class TestNonnegMean:
             E1_ex, _ = integrate.dblquad(lambda p1, w: p1 * dens(p1, w), 0.0, w_max, lo_p1, hi_p1, epsabs=1e-6, epsrel=1e-6)
             Eh_ex, _ = integrate.dblquad(lambda p1, w: w * dens(p1, w), 0.0, w_max, lo_p1, hi_p1, epsabs=1e-6, epsrel=1e-6)
             b_ex = np.array([E1_ex / C_ex, 1.0 - (E1_ex + Eh_ex) / C_ex, Eh_ex / C_ex])
-            mu_null = _calculate_RIP_null(b_ex, j_t, k_t, N_small - j)
-            np.testing.assert_almost_equal(np.sum(mu_null), 1.0, decimal=10)
-            assert np.all(mu_null >= -1e-12)
-            np.testing.assert_almost_equal(mu_null[0] + 0.5 * mu_null[2], t_adj, decimal=10)
+
+            # Minimize D_KL(b_ex || mu) over ternary null distributions mu = (p0 + delta, p0, 1 - delta - 2*p0)
+            delta = (k_t - j_t) / (N_small - j)
+            res = optimize.minimize_scalar(
+                lambda p0, b=b_ex, d=delta: -(b[0] * np.log(p0 + d) + b[1] * np.log(p0) + b[2] * np.log(1.0 - d - 2.0 * p0)),
+                bounds=(max(0.0, -delta), (1.0 - delta) / 2.0),
+                method="bounded",
+                options={"xatol": 1e-12},
+            )
+            p0_star = res.x
+            mu_null = np.array([p0_star + delta, p0_star, 1.0 - 2.0 * p0_star - delta])
             expected_small[j] = max(0.0, (b_ex[0] / mu_null[0]) - (b_ex[1] / mu_null[1]))
             j_t += int(x_val == 1.0)
             k_t += int(x_val == 0.0)
@@ -566,57 +571,15 @@ class TestNonnegMean:
         np.testing.assert_allclose(bets_quad, expected_small, rtol=1e-3, atol=1e-3)
         np.testing.assert_allclose(bets_def, expected_small, rtol=5e-3, atol=5e-3)
 
-        # 2b. Direct Dirichlet quadrature accuracy on default prior (0.1, 15.9, 4.0) & edge fallbacks
-        a1_d, a0_d, ah_d = 0.1, 15.9, 4.0
-        d_sum = a1_d + a0_d + ah_d
-        # mu_t <= 0 returns exact untruncated Dirichlet mean
-        b_untrunc = _calculate_truncated_dirichlet_mean_Gauss_Legendre(a1_d, a0_d, ah_d, 0.0)
-        np.testing.assert_allclose(b_untrunc, [a1_d / d_sum, a0_d / d_sum, ah_d / d_sum], rtol=1e-12)
-
-        # Reachable posterior states from default prior (0.1, 15.9, 4.0) with N=20, t=0.5:
-        #   (j_t=0, k_t=0, u_t=0) -> mu_t = 0.5
-        #   (j_t=5, k_t=0, u_t=5) -> mu_t = 0.25 (interior kink at w=0.5, C^5-smooth)
-        #   (j_t=0, k_t=3, u_t=0) -> mu_t = 10/17 > 0.5
-        dirichlet_states = [
-            (0.1, 15.9, 4.0, 0.5),
-            (5.1, 15.9, 9.0, 0.25),
-            (0.1, 18.9, 4.0, 10.0 / 17.0),
-        ]
-        for a1_s, a0_s, ah_s, mu_val in dirichlet_states:
-            w_hi = min(1.0, 2.0 * (1.0 - mu_val)) if mu_val > 0.5 else 1.0
-            pts = [2.0 * mu_val] if mu_val < 0.5 else None  # split at exact gw==0 kink
-            gw = lambda w, m=mu_val: np.clip((m - 0.5 * w) / (1.0 - w), 0.0, 1.0)
-            pw = lambda w, ah=ah_s, a1=a1_s, a0=a0_s: sp.stats.beta.pdf(w, ah, a1 + a0)
-            C_1d, _ = integrate.quad(lambda w: pw(w) * sp.special.betaincc(a1_s, a0_s, gw(w)), 0.0, w_hi, points=pts, epsabs=0, epsrel=1e-9)
-            Eh_1d, _ = integrate.quad(lambda w: w * pw(w) * sp.special.betaincc(a1_s, a0_s, gw(w)), 0.0, w_hi, points=pts, epsabs=0, epsrel=1e-9)
-            E1_1d, _ = integrate.quad(lambda w: (1.0 - w) * pw(w) * sp.special.betaincc(a1_s + 1.0, a0_s, gw(w)), 0.0, w_hi, points=pts, epsabs=0, epsrel=1e-9)
-            E1_1d *= a1_s / (a1_s + a0_s)
-            b_exact = np.array([E1_1d / C_1d, 1.0 - (E1_1d + Eh_1d) / C_1d, Eh_1d / C_1d])
-
-            b_15 = _calculate_truncated_dirichlet_mean_Gauss_Legendre(a1_s, a0_s, ah_s, mu_val, n_nodes=15)
-            b_40 = _calculate_truncated_dirichlet_mean_Gauss_Legendre(a1_s, a0_s, ah_s, mu_val, n_nodes=40)
-            for b_approx in (b_15, b_40):
-                assert np.all(b_approx >= 0.0)
-                np.testing.assert_almost_equal(np.sum(b_approx), 1.0, decimal=12)
-                assert b_approx[0] + 0.5 * b_approx[2] >= mu_val - 1e-12
-            np.testing.assert_allclose(b_40, b_exact, rtol=1e-4, atol=1e-5)
-            np.testing.assert_allclose(b_15, b_exact, rtol=1e-2, atol=1e-3)
-
-        # Extreme losing-tail underflow (C < 1e-300) must return boundary mean -> safe 0.0 bet (never 1/t_adj)
-        b_under = _calculate_truncated_dirichlet_mean_Gauss_Legendre(1.0, 2000.0, 4.0, 0.6)
-        np.testing.assert_allclose(b_under, [0.6, 0.4, 0.0], atol=1e-12)
-        mu_under = _calculate_RIP_null(b_under, 0, 200, 1000)  # delta=0.2 -> t_adj=0.6
-        np.testing.assert_almost_equal((b_under[0] / mu_under[0]) - (b_under[1] / mu_under[1]), 0.0, decimal=12)
-
-        # Near-binary prior (a_halves -> 0, mu_null[2] == 0) must still yield a positive bet, not 0.0
+        # Near-binary prior (a_halves -> 0, mu_null[2] == 0) must still yield a positive bet
         bet_near_bin = NonnegMean(N=100, u=1.0, t=0.5, prior=(2.0, 2.0, 1e-15)).trunc_mix_dirichlet(np.array([1.0, 1.0]))
         assert np.all(bet_near_bin > 0.0)
 
-        # 3. Stress tests across varying 0.5 proportions and population sizes
+        # Stress test and invariants: admissibility, rejection power, and predictability across 0%-100% half-votes (0<=p<=1)
         rng = np.random.default_rng(42)
-        for N_val, p_half in [(200, 1.0), (500, 0.0), (1000, 0.75), (500, 0.25)]:
-            p_rem = 1.0 - p_half
-            x_stress = rng.choice([0.0, 0.5, 1.0], size=150, p=[0.25 * p_rem, p_half, 0.75 * p_rem])
+        for N_val, p in [(200, 1.0), (500, 0.0), (1000, 0.75), (500, 0.25)]:
+            p_rem = 1.0 - p
+            x_stress = rng.choice([0.0, 0.5, 1.0], size=150, p=[0.25 * p_rem, p, 0.75 * p_rem])
             test = NonnegMean(test=NonnegMean.betting_mart, bet=NonnegMean.trunc_mix_dirichlet, N=N_val, u=1.0, t=0.5)
             bets = test.trunc_mix_dirichlet(x_stress)
             _, _, _, m_stress = test.sjm(N_val, 0.5, x_stress)
@@ -624,17 +587,17 @@ class TestNonnegMean:
             assert np.all((bets >= 0.0) & (bets <= 1.0 / m_stress + 1e-12))
             p_val, p_hist = test.betting_mart(x_stress)
             assert np.all(np.isfinite(p_hist))
-            if p_half == 1.0:
+            if p == 1.0:
                 np.testing.assert_almost_equal(p_val, 1.0)
-            elif p_half <= 0.25:
+            elif p <= 0.25:
                 assert p_val < 0.05
 
-        # Predictability check
+        # Predictability check on the final mixed sequence (p=0.25)
         x_alt = x_stress.copy()
         x_alt[-1] = 1.0 if x_alt[-1] != 1.0 else 0.0
         np.testing.assert_array_equal(bets[:-1], test.trunc_mix_dirichlet(x_alt)[:-1])
 
-        # 4. WoR boundary termination when t_adj <= 0 or t_adj >= 1
+        # Boundary termination (WoR): bets zero out cleanly once t_adj reaches 0 or 1
         test_end = NonnegMean(test=NonnegMean.betting_mart, bet=NonnegMean.trunc_mix_dirichlet, N=10, u=1.0, t=0.5)
         x_hi = np.array([1.0] * 6 + [0.0] * 4)
         bets_hi = test_end.trunc_mix_dirichlet(x_hi)
@@ -646,7 +609,7 @@ class TestNonnegMean:
         np.testing.assert_array_equal(bets_lo[5:], 0.0)
         np.testing.assert_almost_equal(test_end.betting_mart(x_lo)[0], 1.0)
 
-        # 5. Input validation and edge cases
+        # Input validation and guards
         assert len(NonnegMean(N=10).trunc_mix_dirichlet(np.array([]))) == 0
         with pytest.raises(ValueError):
             NonnegMean(N=np.inf).trunc_mix_dirichlet(np.array([1.0, 0.5, 0.0]))

@@ -600,7 +600,9 @@ class NonnegMean:
                 decimal-place tail threshold for the sequential truncation window in the general [0, u] data implementation
             max_safe_dim: int or None (default 20000)
                 upper limit on len(x) for allocating the (len(x)+1) x (len(x)+1) incomplete Beta
-                matrix in the general [0, u] data implementation; set to None to disable
+                matrix in the general [0, u] data implementation; set to None to disable.
+                Note that NonnegMean.sample_size() evaluates length-N sequences, so N > max_safe_dim
+                will raise MemoryError in the general [0, u] path unless max_safe_dim is increased
             force_general: bool (default False)
                 if True, forces the general [0, u] implementation even for ternary {0, 0.5, 1} data
 
@@ -660,10 +662,10 @@ class NonnegMean:
 
         elif is_ternary and np.isfinite(N):
             # Without Replacement (WoR) ternary data
-            get_trunc_dim = lambda N: next((v for t, v in [(10000, 200), (50000, 250), (100000, 300), (250000, 500), (1000000, 1000)] if N <= t), 10000)
-            matrix_trunc_dim = getattr(self, "matrix_trunc_dim", get_trunc_dim(N))
-
             audit_cutoff = len(x)
+            get_trunc_dim = lambda N: next((v for t, v in [(10000, 200), (50000, 250), (100000, 350), (250000, 500), (1000000, 1000)] if N <= t), 10000)
+            matrix_trunc_dim = getattr(self, "matrix_trunc_dim", get_trunc_dim(N))
+            matrix_trunc_dim = min(matrix_trunc_dim, audit_cutoff) # avoids allocating unnecessary space
 
             # initialise coefficient arrays and arrays of incomplete beta functions
             zeta_vector = np.zeros(audit_cutoff)
@@ -741,6 +743,8 @@ class NonnegMean:
             scaled_x = x / u
 
             dps_accuracy = getattr(self, "dps_accuracy", 8)
+            if dps_accuracy <= 0:
+                raise ValueError("dps_accuracy must be a positive integer. Recommended default is 8.")
             max_safe_dim = getattr(self, "max_safe_dim", 20000)
             audit_cutoff = len(scaled_x)
 
@@ -748,7 +752,7 @@ class NonnegMean:
             if max_safe_dim is not None and audit_cutoff > max_safe_dim:
                 required_gb = ((audit_cutoff + 1) ** 2 * 8) / (1024 ** 3)
                 raise MemoryError(
-                    f"Exact TruncMix(Beta) matrix ({audit_cutoff}x{audit_cutoff}) needs ~{required_gb:.2f} GB RAM, "
+                    f"Exact TruncMix(Beta) matrix ({audit_cutoff+1}x{audit_cutoff+1}) needs ~{required_gb:.2f} GB RAM, "
                     f"exceeding max_safe_dim={max_safe_dim}. Pass max_safe_dim=None or a larger value to override."
                 )
 

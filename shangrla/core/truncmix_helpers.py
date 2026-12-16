@@ -334,7 +334,7 @@ def _calculate_truncated_dirichlet_mean_Gauss_Legendre(a_ones, a_zeros, a_halves
     # normalise via C
     E_ones = E_ones_unnorm / C
     E_halves = E_halves_unnorm / C
-    E_zeros = E_zeros = max(0.0, 1.0 - E_ones - E_halves)
+    E_zeros = max(0.0, 1.0 - E_ones - E_halves)
 
     return np.array([E_ones, E_zeros, E_halves])
 
