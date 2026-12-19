@@ -625,7 +625,7 @@ class TestNonnegMean:
             NonnegMean(N=3).trunc_mix_dirichlet(np.array([1.0, 0.5, 0.0, 1.0]))
         with pytest.raises(AssertionError):
             NonnegMean(N=4.5).trunc_mix_dirichlet(np.array([1.0, 0.5]))
-    
+
 ##########################################################################################
 if __name__ == "__main__":
     sys.exit(pytest.main(["-qq"], plugins=None))
