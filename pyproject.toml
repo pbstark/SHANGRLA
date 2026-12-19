@@ -40,7 +40,8 @@ dependencies = [
     "scipy >= 0.17.1",
     "cryptorandom >= 0.2",
     "svgling",
-    "colorama"
+    "colorama",
+    "mpmath"
 ]
 
 [project.optional-dependencies]
